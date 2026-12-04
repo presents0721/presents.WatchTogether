@@ -250,25 +250,7 @@ public sealed class WatchBridge : IAsyncDisposable
                 return;
             }
 
-            lock (gate)
-            {
-                Latest = sample;
-                PositionCount++;
-            }
-
-            // 抓帧调度：在收到位置的这一拍判断，不依赖模块 Tick
-            Func<WatchSample, bool>? decider = CaptureDecider;
-            if (decider != null && !sample.Paused && !sample.Ended)
-            {
-                bool want;
-                try { want = decider(sample); }
-                catch { want = false; }
-
-                if (want)
-                {
-                    lock (gate) captureRequested = true;
-                }
-            }
+            PushPosition(sample);
 
             // 把模型请求的播放器命令 / 抓帧请求挂在下一次上报的响应里；扩展收到后执行。
             PlaybackCommand? command = TakeCommand();
@@ -710,6 +692,28 @@ public sealed class WatchBridge : IAsyncDisposable
         {
             reason = e.Message;
             return false;
+        }
+    }
+
+    /// <summary>
+    /// 从本地位置源（浏览器扩展 / Android 媒体会话）推入一帧播放位置。
+    /// 与 HTTP /api/position 走完全相同的写入与抓帧调度逻辑。
+    /// </summary>
+    public void PushPosition(WatchSample sample)
+    {
+        if (sample == null) return;
+        lock (gate)
+        {
+            Latest = sample;
+            PositionCount++;
+        }
+        Func<WatchSample, bool>? decider = CaptureDecider;
+        if (decider != null && !sample.Paused && !sample.Ended)
+        {
+            bool want;
+            try { want = decider(sample); }
+            catch { want = false; }
+            if (want) { lock (gate) captureRequested = true; }
         }
     }
 
