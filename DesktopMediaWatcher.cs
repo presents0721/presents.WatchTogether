@@ -1,4 +1,5 @@
 using System;
+#if !ANDROID
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -170,3 +171,22 @@ public sealed class DesktopMediaWatcher : IDisposable
         return BrowserApps.Any(b => id.Contains(b, StringComparison.Ordinal));
     }
 }
+#else
+namespace presents.WatchTogether;
+
+/// <summary>
+/// Android stub：Windows 系统媒体会话（SMTC）在手机上不存在。
+/// 保留同名类与相同 public 接口，让 WatchTogetherModule/Tools 的既有引用无需 #if 也能编译；
+/// Latest 恒为 null，陪看靠浏览器扩展的位置桥（WatchBridge）工作，桌面位置源优雅降级。
+/// </summary>
+public sealed class DesktopMediaWatcher : IDisposable
+{
+    public WatchSample? Latest => null;
+    public string LastError => "Android 无 Windows SMTC";
+    public string LastSource => "";
+    public bool Running => false;
+    public void Start() { }
+    public void Stop() { }
+    public void Dispose() { }
+}
+#endif
