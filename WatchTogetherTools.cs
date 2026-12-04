@@ -23,8 +23,8 @@ public partial class WatchTogetherModule
 
     [XmlFunction(FunctionMode.OneShot, "watch_together")]
     [Description(
-        "陪主人一起看视频：不给参数就自动接上他正在播放的那一支（浏览器扩展或桌面播放器媒体会话）；返回当前位置、当前段、交付点、字幕/关键帧。"
-        + "不要向主人要链接。只有到了交付点才说话；statusOnly=true 只看状态。")]
+        "我想陪主人看视频时，不给参数就会自动接上他正在播的那一支；我会看到当前位置、当前段、交付点、字幕和关键帧。"
+        + "链接我已经能自己读到，不必再问主人；我习惯到了交付点才开口，statusOnly=true 时我只看看状态。")]
     public async Task<string> WatchTogether(
         [Description("视频 URL 或本地文件路径；留空=自动读浏览器/桌面播放器")] string? input = null,
         [Description("手动播放位置（秒）；留空=自动读")] double? cursor = null,
@@ -36,7 +36,7 @@ public partial class WatchTogetherModule
         [Description("只看桥接/位置/段状态，不取素材")] bool? statusOnly = null,
         [Description("显式查看某一段的起点（秒），用于补看")] double? from = null,
         [Description("显式段长（秒）；留空=按当前位置算")] double? size = null,
-        [Description("把你想说的一句记进这一场（只记录，不发送、不配音）")] string? say = null,
+        [Description("我想先把一句话记进这一场（只记录，不发送、不配音）")] string? say = null,
         [Description("true=结束这一场并清空进度")] bool? reset = null,
         [Description("true=暂停（浏览器下一次上报时执行）")] bool? pause = null,
         [Description("true=继续播放（浏览器下一次上报时执行）")] bool? play = null,
@@ -159,7 +159,7 @@ public partial class WatchTogetherModule
                 string prefix = string.IsNullOrEmpty(controlNote)
                     ? ""
                     : $"[控制] 已请求{controlNote}（等待浏览器下一次上报）\n";
-                return prefix + BuildNoSampleText(input);
+                return prefix + await BuildNoSampleText(input).ConfigureAwait(false);
             }
 
             if (string.IsNullOrWhiteSpace(input) && WatchSource.InputFrom(sample) == null)
@@ -917,8 +917,35 @@ public partial class WatchTogetherModule
         return "正常：位置、会话、段表都在。";
     }
 
-    string BuildNoSampleText(string? input)
+    async Task<string> BuildNoSampleText(string? input)
     {
+#if ANDROID
+        // 像游戏陪玩那样兜底：读不到媒体会话进度也 screencap 抓一张画面，
+        // 交给视觉模型描述当前屏幕——至少能看到画面、有东西可聊，不是干等进度。
+        byte[]? frame = WatchAndroidCapture.CaptureJpeg();
+        if (frame != null && visionModel != null)
+        {
+            try
+            {
+                string tmp = Path.Combine(Path.GetTempPath(), "watch_fallback_" + Guid.NewGuid().ToString("N") + ".jpg");
+                await File.WriteAllBytesAsync(tmp, frame).ConfigureAwait(false);
+                string desc = await visionModel.QueryAsync(tmp,
+                    "这是一张手机当前屏幕的截图。请简洁描述画面里正在播放的内容：是什么视频、画面主体、任何可见的文字字幕。不要编造看不到的信息。",
+                    200, CancellationToken.None).ConfigureAwait(false);
+                try { File.Delete(tmp); } catch { }
+                if (!string.IsNullOrWhiteSpace(desc))
+                    return "[一起看] 没读到播放进度，我先自己看了一眼屏幕：\n" + desc.Trim()
+                         + "\n\n（想按进度陪看的话，主人告诉我「看到 X 分 X 秒了」就行。）";
+            }
+            catch { }
+        }
+
+        var msb = new StringBuilder();
+        msb.AppendLine("[一起看] 我这边还没读到正在播放的视频进度，画面也没看清。");
+        msb.AppendLine("手机上我是从系统媒体会话读进度的（需要「通知使用权」）。可能的原因：这个 App 没发布媒体会话（微信/相册、部分自绘播放器的 B站/抖音常见），或者视频还没开始播。");
+        msb.AppendLine("读不到进度时，主人可以直接告诉我「看到 X 分 X 秒了」，我就能按那个位置陪着看；也可以把视频暂停在想聊的地方再试一次。");
+        return msb.ToString().TrimEnd();
+#else
         BridgeStatus? st = bridge?.Snapshot();
         var sb = new StringBuilder();
         sb.AppendLine("[一起看] 现在读不到播放位置。");
@@ -941,6 +968,7 @@ public partial class WatchTogetherModule
         sb.AppendLine("**不要向主人要链接** —— 让他把视频点开、播起来，然后直接再调一次 watch_together（参数不用改）。");
         sb.AppendLine("也可以带 waitForVideo=true，我会等 20 秒。");
         return sb.ToString().TrimEnd();
+#endif
     }
 
     string BuildCursorOnlyText(WatchSample sample)
