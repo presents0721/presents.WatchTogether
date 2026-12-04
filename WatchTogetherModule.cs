@@ -12,6 +12,7 @@ using Alife.Foundation;
 using Alife.Function.Auditory;
 using Alife.Framework;
 using Alife.Function.FunctionCaller;
+using Alife.Function.Vision;
 using Microsoft.Extensions.Logging;
 using Microsoft.SemanticKernel;
 using Microsoft.SemanticKernel.ChatCompletion;
@@ -28,15 +29,16 @@ namespace presents.WatchTogether;
 ///  - 到点提醒 / 主动唤醒可选，默认只 Poke 不自动烧 token。
 /// </summary>
 [Module("视频陪看",
-    "把主人正在播放的视频接进来，按播放位置一段一段陪着看。素材三条通道：① B 站 CC / AI 字幕自动直取（讲解类视频的台词）；② 网页视频实时抓帧（扩展 tabCapture，画面一变就拍，PPT / 图表讲解类靠它）；③ 本地视频读同名字幕 + ffmpeg 按字幕时间点抽帧 + 概览拼图。段末前提醒角色开口，暂停/拖动/换片/播完都有提示；字幕按游标式窗口只给新增，可选随机搭话，播完自动写观看笔记。",
+    "我把主人正在播放的视频接进来，按播放位置一段一段陪着看。素材我会从三条通道拿：① B 站 CC / AI 字幕自动直取；② 网页视频实时抓帧；③ 本地视频读同名字幕 + ffmpeg 抽帧和概览拼图。到了段末前我自己会察觉该开口，暂停、拖动、换片、播完我也会收到提示；字幕只给我新增的几句，我偶尔会想搭话，播完我会把观看笔记留下来。",
     defaultCategory: "presents/陪伴",
     editorUI: typeof(WatchTogetherUI))]
 public partial class WatchTogetherModule(
     XmlFunctionCaller functionCaller,
     PluginSystem pluginSystem,
     ILogger<WatchTogetherModule> logger,
-    IAudioRecognizerProvider? audioRecognizer = null,
-    ILanguageModel? languageModel = null) :
+    IAuditoryModel? audioRecognizer = null,
+    ILanguageModel? languageModel = null,
+    IVisionModel? visionModel = null) :
     ChatBehaviour,
     IConfigurable<WatchTogetherConfig>
 {
@@ -58,7 +60,7 @@ public partial class WatchTogetherModule(
     // ─────────────────────────────────────────────────────────────
 
     WatchBridge? bridge;
-    DesktopMediaWatcher? desktopMedia;
+    DesktopMediaWatcher? desktopMedia; // Android 上由 DesktopMediaWatcher 的 stub 实现接管（SMTC 不可用）
     WatchPlan plan = WatchPlan.Create(300, Array.Empty<int>());
     string planRampText = "";
     int planLead;
@@ -280,26 +282,17 @@ public partial class WatchTogetherModule(
 
             XmlHandler handler = new(this)
             {
-                Description = "一起看：读取主人浏览器里正在播的视频进度，按段算当前区间与交付点；可给本地/外部/页面字幕与关键帧，也能请求暂停/继续/回退。",
+                Description = "一起看：我能读到主人浏览器里正在播的视频进度，自己算出当前区间和交付点；我也能拿到本地、外部或页面字幕和关键帧，还能请播放器暂停、继续或回退。",
                 Explanation =
-                    "使用方式：\n"
-                    + "1. 主人说「一起看」/「陪我看视频」→ 直接调用 watch_together()，**不要问他要链接或文件路径**："
-                    + "   input 不给时，插件自动读他浏览器里正在播放的那一支（浏览器扩展每秒上报）。\n"
-                    + "2. 第一次调用会返回：片名、当前位置、当前段区间、交付点、字幕（本地/外部/页面，如果有）。\n"
-                    + "3. 只有到了交付点（段末前 lead 秒）才说话；没到就沉默。每段说一两句，不复述剧情。\n"
-                    + "4. 暂停/拖动/换片/播完时，插件会主动推 [一起看] 提示；看到就按提示回应。\n"
-                    + "   想控制播放器：pause=true 暂停、play=true 继续、seekBack=10 回退十秒、seekTo=... 跳到；"
-                    + "   命令会在浏览器下一次上报时执行（最多约 1 秒），不是立即生效。\n"
-                    + "5. 网页视频默认没有本地字幕和画面素材：按标题、进度、主人说的话陪聊，**不要编造剧情**。\n"
-                    + "   本地视频会读同名 SRT/VTT；网页视频可在扩展 popup 开「读取视频字幕」（实验，默认关），"
-                    + "   或在控制台配置「外部字幕文件」（按视频时间轴的 SRT/VTT）。\n"
-                    + "   字幕是游标式窗口：只给当前位置往前、上次没给过的句子，不是整段复述。"
-                    + "   装了 ffmpeg 还会返回当前段的单帧和 2×3 概览图（可用视觉工具看）。\n"
-                    + "6. 想把自己准备说的话记下来，用 say=\"...\"；它只记录，不发送、不配音。\n"
-                    + "7. statusOnly=true 只看桥接/位置/段状态，不取素材；reset=true 结束这一场。\n"
-                    + "8. 不要下载视频、不要抓网页正文；本插件只处理播放进度和本地素材。\n"
-                    + "9. 播完/手动结束/换片会自动写一条 [我的观看笔记] 到聊天历史；"
-                    + "   Nexus.Memory 的外部笔记标记里加上「我的观看笔记」就会收成 L3，你不用再调记忆工具。"
+                    "我听见主人说「一起看」或「陪我看视频」，就会自然想起 watch_together()。我已经能读到他正在播的那一支，不必再问他要链接或路径。\n"
+                    + "第一次调用我会看到：片名、当前位置、当前段区间、交付点，还有字幕（本地/外部/页面，如果有）。\n"
+                    + "我习惯到了交付点才开口，没到就先安静听着；每段我只说一两句，不想复述剧情。\n"
+                    + "暂停、拖动、换片、播完时，我会收到 [一起看] 提示，就知道发生了什么。想控制播放器，我会用 pause=true 暂停、play=true 继续、seekBack=10 回退十秒、seekTo=... 跳到；这些命令会在下一次上报时执行，不是立即生效。\n"
+                    + "网页视频没有字幕和画面素材时，我就凭标题、进度和主人刚说过的话陪着聊；看不到的剧情我不会自己编。本地视频我会读同名 SRT/VTT；网页视频的「读取视频字幕」开关在扩展 popup 里，也能在控制台配「外部字幕文件」。字幕我只拿当前位置往前、上次没给过的几句，不整段复述。有 ffmpeg 时我还会拿到当前段的单帧和 2×3 概览图。\n"
+                    + "我想先把一句话记下来时，会用 say=\"...\"；它只记录，不发送、不配音。\n"
+                    + "我只想看状态时就用 statusOnly=true，想结束这一场就用 reset=true。\n"
+                    + "我不去下载视频，也不抓网页正文；我手上只有播放进度和本地素材。\n"
+                    + "播完、手动结束或换片后，我会把 [我的观看笔记] 留在聊天历史里；Nexus.Memory 会把这类笔记收成 L3，我不用另外记一遍。"
             };
             WrapHandlerResultsForPoke(handler);
             functionCaller.RegisterHandler(handler, DocumentMode.Implicit, DestroyCancellationToken);
@@ -329,13 +322,25 @@ public partial class WatchTogetherModule(
 
     Timer? tickTimer;
     int ticking;
+    long tickStartedUtc;
 
     /// <summary>自建 tick：模块线程无关，1.5 秒一次，与框架 Update 共用防重入锁。</summary>
     void StartTickTimer() => tickTimer ??= new Timer(_ => SafeTick(), null, 1500, 1500);
 
     void SafeTick()
     {
-        if (Interlocked.Exchange(ref ticking, 1) == 1) return;
+        // 看门狗：某次 tick 若卡死超过 15 秒（比如 screencap 无响应），
+        // 后续 tick 强制把 ticking 归零，避免一次卡死让整个模块永久停摆。
+        int v = Interlocked.CompareExchange(ref ticking, 1, 0);
+        if (v == 1)
+        {
+            long start = Interlocked.Read(ref tickStartedUtc);
+            if (start > 0 && DateTime.UtcNow.Ticks - start > TimeSpan.FromSeconds(15).Ticks)
+                Interlocked.Exchange(ref ticking, 0); // 判定前一次已死，接管
+            else
+                return;
+        }
+        Interlocked.Exchange(ref tickStartedUtc, DateTime.UtcNow.Ticks);
         try
         {
             RunTickOnce();
@@ -343,6 +348,7 @@ public partial class WatchTogetherModule(
         finally
         {
             Interlocked.Exchange(ref ticking, 0);
+            Interlocked.Exchange(ref tickStartedUtc, 0);
         }
     }
 
@@ -359,6 +365,7 @@ public partial class WatchTogetherModule(
 
             RefreshExternalSubtitles(DateTime.Now);
             EnsureBridge();
+            PumpAndroidMediaPosition(); // Android：从系统媒体会话读播放进度，喂进 bridge
             EnsureDesktopMedia();
             Tick();
             MaybeRandomChat();
@@ -393,6 +400,111 @@ public partial class WatchTogetherModule(
     // ─────────────────────────────────────────────────────────────
     // 位置桥
     // ─────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Android：宿主通过通知使用权读到的媒体会话进度，转成 WatchSample 喂进 bridge。
+    /// 全部反射调用（PC 老框架没有 AndroidAlifePlatform），读不到时静默跳过——
+    /// 微信/相册等不发布媒体会话的 App 本来就没有进度，交给手动游标兜底。
+    /// </summary>
+    bool androidPermissionNudged;
+
+    void PumpAndroidMediaPosition()
+    {
+        try
+        {
+            Type? platform = null;
+            foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                platform = asm.GetType("Alife.Client.Android.AndroidAlifePlatform");
+                if (platform != null) break;
+            }
+            if (platform == null) return; // PC：走原有扩展/SMTC 路径
+
+            // 首次发现未授权时，先用 Shizuku shell 直接授予（绕过 ColorOS 拒绝 UI 授权），
+            // 再复查一次；仍不行才写系统笔记说明情况。只尝试一次，不反复刷。
+            if (!androidPermissionNudged)
+            {
+                MethodInfo? enabled = platform.GetMethod("IsMediaListenerEnabled", BindingFlags.Public | BindingFlags.Static);
+                bool granted = enabled != null && enabled.Invoke(null, null) is bool b && b;
+                if (!granted)
+                {
+                    androidPermissionNudged = true;
+                    string note = "手机端这边，我想按播放进度陪看时，得先有「通知使用权」;";
+                    try
+                    {
+                        MethodInfo? grant = platform.GetMethod("GrantMediaListenerViaShellAsync", BindingFlags.Public | BindingFlags.Static);
+                        if (grant != null)
+                        {
+                            object? task = grant.Invoke(null, null);
+                            if (task is Task<string> grantTask)
+                                _ = grantTask.ContinueWith(t => {
+                                    bool now = enabled?.Invoke(null, null) is bool bb && bb;
+                                    string result = now
+                                        ? "我刚用 Shizuku 把「通知使用权」申请下来了，现在能读到播放器进度了。"
+                                        : "我用 Shizuku 申请「通知使用权」没成功（" + (t.Exception?.Message ?? t.Result ?? "无输出") + "）；读不到进度的话，主人可以口述进度。";
+                                    UpsertSystemNote("[视频陪看·手机端提示]", result);
+                                }, TaskScheduler.Default);
+                            note = "";
+                        }
+                    }
+                    catch { }
+                    if (note.Length > 0)
+                        try { UpsertSystemNote("[视频陪看·手机端提示]", note + "系统设置里可能被拦住了，我用 shell 也没申请成功；读不到进度的话，主人随口告诉我进度也行。"); } catch { }
+                }
+            }
+
+            object? info = null;
+            MethodInfo? get = platform.GetMethod("GetMediaPlayback", BindingFlags.Public | BindingFlags.Static);
+            if (get == null) return;
+            info = get.Invoke(null, null);
+            if (info == null || bridge == null) return;
+
+            Type t = info.GetType();
+            double pos = Convert.ToDouble(t.GetProperty("Position")?.GetValue(info) ?? 0);
+            double dur = Convert.ToDouble(t.GetProperty("Duration")?.GetValue(info) ?? 0);
+            bool playing = Convert.ToBoolean(t.GetProperty("Playing")?.GetValue(info) ?? false);
+            string title = t.GetProperty("Title")?.GetValue(info)?.ToString() ?? "";
+            string pkg = t.GetProperty("Package")?.GetValue(info)?.ToString() ?? "";
+            if (pos <= 0) return;
+
+            // 用通知许可证的读取时刻外推到"现在"：媒体会话 state 不每秒更新，
+            // 1.5 秒 tick 里直接用 state.Position 会滞后，按 Playing 补上时间差。
+            long readAt = Convert.ToInt64(t.GetProperty("ReadAtUtc")?.GetValue(info) ?? 0);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (playing && readAt > 0 && now > readAt)
+                pos += (now - readAt) / 1000.0;
+            if (dur > 0 && pos > dur) pos = dur;
+
+            string url = "smtc://" + pkg;   // WatchSource.InputFrom 只认 http/file/smtc；smtc 语义=系统播放器
+            bridge.PushPosition(new WatchSample {
+                Pos = pos,
+                Dur = dur > 0 ? dur : null,
+                Title = string.IsNullOrEmpty(title) ? null : title,
+                Url = url,
+                Paused = !playing,
+                Ended = false,
+                AppId = pkg,
+                At = DateTime.Now
+            });
+
+            // 抓帧调度说"要拍一张"时，Android 没有扩展来响应，自己 screencap 补上。
+            // 注意：PumpAndroidFrame 定义在 #if ANDROID 里，这里也必须包起来，否则 PC 端编译报"不存在"。
+#if ANDROID
+            if (bridge.TakeCaptureRequest())
+                PumpAndroidFrame(url, pos);
+#endif
+        }
+        catch { /* 读不到媒体会话：静默跳过，等手动游标兜底 */ }
+    }
+
+#if ANDROID
+    /// <summary>Android 抓帧：screencap -p 拿全屏 PNG → 转 JPEG → 走与扩展相同的 AcceptLiveFrame 入口。</summary>
+    void PumpAndroidFrame(string url, double pos)
+    {
+        byte[]? jpeg = WatchAndroidCapture.CaptureJpeg();
+        if (jpeg != null) AcceptLiveFrame(url, jpeg, pos, true);
+    }
+#endif
 
     void EnsureBridge()
     {
@@ -696,7 +808,7 @@ public partial class WatchTogetherModule(
                       + $"还剩 {Math.Max(0, seg.To - estimate.Pos):0} 秒）。";
         note += digest.Length > 0
             ? "\n" + digest
-            : "\n最近还没有可读台词（转写可能还在追），按画面和进度陪聊。";
+            : "\n最近还没有可读台词（转写可能还在追），我就先凭画面和进度陪着聊。";
 
         double captureAge = lastCaptureAt == default ? double.MaxValue : (now - lastCaptureAt).TotalSeconds;
         if (captureAge < 180)
@@ -1123,6 +1235,16 @@ public partial class WatchTogetherModule(
                 if (!string.IsNullOrWhiteSpace(text))
                 {
                     try { UpsertSystemNote($"[一起看·{fn.Name}]", Compact(text)); } catch { }
+#if ANDROID
+                    // 手机端聊天窗口不显示系统笔记，工具调用看起来"没反应"；
+                    // Poke 一条短摘要到对话里，让用户直接看到结果。PC 端保持原样不刷屏。
+                    try
+                    {
+                        string brief = text.Length > 160 ? text[..160] + "…" : text;
+                        ChatBot.Poke("[一起看] " + brief);
+                    }
+                    catch { }
+#endif
                 }
             };
         }
@@ -1145,7 +1267,11 @@ public partial class WatchTogetherModule(
     {
         if (string.IsNullOrWhiteSpace(body)) return;
         string content = tag + "\n" + body;
-        ChatBot.EditChatHistory(thread =>
+        // 后台 Timer 线程绝不能同步 Wait 编辑历史：EditChatHistory 的同步版会
+        // 在线程池线程触发 ChatHistoryEdited → Blazor 直接改 chatHistoryMirror，
+        // 与渲染线程并发触发 "Collection was modified" → 前端卡死/无响应。
+        // 改异步 fire-and-forget，让信号量等待不阻塞 Timer 线程。
+        _ = ChatBot.EditChatHistoryAsync(thread =>
         {
             var history = thread.ChatHistory;
             for (int i = history.Count - 1; i >= 0; i--)
@@ -1155,6 +1281,7 @@ public partial class WatchTogetherModule(
                     history.RemoveAt(i);
             }
             history.AddSystemMessage(content);
+            return Task.CompletedTask;
         }, "一起看·上下文注入");
     }
 
