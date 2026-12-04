@@ -20,7 +20,7 @@ namespace presents.WatchTogether;
 /// 原生输出简体 + 标点 + ITN。代价：无句级时间戳，按片内时长均分近似。
 /// </summary>
 public sealed class SenseVoiceAsr(
-    IAudioRecognizerProvider provider,
+    IAuditoryModel provider,
     Func<WatchTogetherConfig> config,
     ILogger logger)
 {
@@ -77,7 +77,8 @@ public sealed class SenseVoiceAsr(
 
             // ② 流式喂识别器（VAD 在内部切句）
             var texts = new List<string>();
-            using (IAudioRecognizer rec = provider.CreateAudioRecognizer())
+            IAudioRecognizer rec = provider.CreateAudioRecognizer();
+            try
             {
                 rec.Recognized += t =>
                 {
@@ -97,6 +98,10 @@ public sealed class SenseVoiceAsr(
 
                 rec.Flush();
                 Trace("texts=" + texts.Count);
+            }
+            finally
+            {
+                provider.DestroyAudioRecognizer(rec); // 新 API：不再 IDisposable
             }
 
             // ③ 过滤幻觉 + 组 cue（片内按条数均分时间，近似）
